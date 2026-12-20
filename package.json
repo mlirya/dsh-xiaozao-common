@@ -1,0 +1,49 @@
+{
+  "name": "@local/xiaozao-common",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "小灶·通用版：含通用版 2.5D 分层 Live2D 立绘舞台、10 套 C01–C10 通用换装与头饰开关（无 AGENTS.md 改写）。把 DSH 有效 token 换成鲸元券，补给食材与服饰、玩火候小游戏做饭、记录用餐；带只读额度观测、可调设置与时间感知光线。",
+  "homepage": "https://github.com/mlirya/dsh-xiaozao-common#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mlirya/dsh-xiaozao-common.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mlirya/dsh-xiaozao-common/issues"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.png"
+  },
+  "files": [
+    "index.js",
+    "kitchen-core.js",
+    "flavor.js",
+    "client.js",
+    "cordis.patch.yml",
+    "pnpm-lock.yaml",
+    "locale/*.json",
+    "docs",
+    "icon.png",
+    "assets",
+    "README.md",
+    "NOTICE.md",
+    "CHANGELOG.md",
+    "selftest.mjs"
+  ],
+  "dependencies": {
+    "@deepseek-ai/schemastery": "3.20.1"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}

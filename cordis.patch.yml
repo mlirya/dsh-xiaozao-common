@@ -1,0 +1,3 @@
+- insert:
+    - id: xiaozao-common
+      name: '@local/xiaozao-common'
