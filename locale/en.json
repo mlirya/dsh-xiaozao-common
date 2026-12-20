@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Little Stove · Standard",
-    "description": "A Little Stove with a 2.5D layered Live2D Da Feiyu stage, 121 local lines and ten interchangeable outfits (C01–C10) with toggleable headwear. Turn effective DSH tokens into whale vouchers, buy ingredients and outfits, cook through a heat mini-game, serve dishes and log finished meals. A read-only Usage page shows the current balance, today’s and lifetime API request counts, effective tokens, input/output/cache detail and a three-day ledger. Tune the exchange rate, ingredient and outfit prices, recipe amounts and four automatic lighting hours. Local only; never writes AGENTS.md."
+    "description": "A Little Stove with a 2.5D layered Live2D Da Feiyu stage, 121 local lines and ten interchangeable outfits (C01–C10) with toggleable headwear. Turn effective DSH tokens into whale vouchers, buy ingredients and outfits, cook through a heat mini-game, serve dishes and log finished meals. The next real user message after a served meal gets a one-shot in-character feed response note. A read-only Usage page shows the current balance, today’s and lifetime API request counts, effective tokens, input/output/cache detail and a three-day ledger. Tune the exchange rate, ingredient and outfit prices, recipe amounts and four automatic lighting hours. Local only; never writes AGENTS.md."
   }
 }

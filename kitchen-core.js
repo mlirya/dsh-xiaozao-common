@@ -5,6 +5,7 @@
  *   DSH 原生有效 token（未缓存输入 + 输出） -> 鲸元券 -> 商店（食材/服饰） -> 背包/衣橱 -> 厨房 -> 用餐记录
  *
  * 本版不读写 AGENTS.md，不挂载模型流钩子；携带普板大肥鱼通用立绘、C01–C10 换装图层与纯本地台词反馈。
+ * 投喂反馈保存在 state.feedback，由 Host 的 agent/pre-step 监听器作为一次性上下文并入下一条真实用户消息。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -16,6 +17,7 @@ export const TOKENS_PER_TICKET = 1000
 export const WELCOME_TICKETS = 1000
 const STATE_VERSION = 2
 const TIME_ZONE_OFFSET_MS = 8 * 60 * 60 * 1000
+const MAX_PENDING_FEEDBACK = 24
 
 // 时间感知只负责背景装饰：按 UTC+8 日界线自动选清晨/白昼/黄昏/夜晚。
 // 雨天不能从时间推断，只能手动选择，不参与自动轮换。
@@ -353,6 +355,10 @@ function defaultState(now) {
       ownedOutfits: [],
       showHeadwear: true,
     },
+    feedback: {
+      pending: [],
+      lastDeliveredAt: null,
+    },
     mealLog: [],
     recentActions: [],
   }
@@ -373,6 +379,29 @@ function normalizeAppearance(rawAppearance) {
   }
 }
 
+function normalizeFeedback(rawFeedback) {
+  const source = rawFeedback && typeof rawFeedback === 'object' ? rawFeedback : {}
+  const pending = (Array.isArray(source.pending) ? source.pending : [])
+    .filter(item => item && typeof item === 'object'
+      && typeof item.id === 'string'
+      && typeof item.dishName === 'string'
+      && typeof item.qualityName === 'string')
+    .map(item => ({
+      id: item.id,
+      at: typeof item.at === 'string' ? item.at : '',
+      dishId: typeof item.dishId === 'string' ? item.dishId : '',
+      dishName: item.dishName.slice(0, 80),
+      quality: typeof item.quality === 'string' ? item.quality : '',
+      qualityName: item.qualityName.slice(0, 40),
+      note: typeof item.note === 'string' ? item.note.replace(/[\r\n\t]+/g, ' ').slice(0, 80) : '',
+    }))
+    .slice(-MAX_PENDING_FEEDBACK)
+  return {
+    pending,
+    lastDeliveredAt: typeof source.lastDeliveredAt === 'string' ? source.lastDeliveredAt : null,
+  }
+}
+
 function normalizeState(raw, now) {
   const base = defaultState(now)
   if (!raw || typeof raw !== 'object') return base
@@ -384,6 +413,7 @@ function normalizeState(raw, now) {
     { ...base.dishes[r.id], ...(raw.dishes?.[r.id] && typeof raw.dishes[r.id] === 'object' ? raw.dishes[r.id] : {}) },
   ]))
   state.appearance = normalizeAppearance(raw.appearance)
+  state.feedback = normalizeFeedback(raw.feedback)
   state.version = STATE_VERSION
   const rawUsage = raw.usage && typeof raw.usage === 'object' && raw.usage.days && typeof raw.usage.days === 'object'
     ? raw.usage : base.usage
@@ -593,6 +623,55 @@ export function createKitchen({ baseHome, now = () => Date.now(), config } = {})
     return String(value).replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 80)
   }
 
+  function formatFeedbackStamp(value) {
+    const at = Date.parse(value)
+    if (!Number.isFinite(at)) return ''
+    const d = new Date(at + TIME_ZONE_OFFSET_MS)
+    const pad = number => String(number).padStart(2, '0')
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+  }
+
+  function buildFeedbackPrompt(pending) {
+    const entries = pending.map(item => {
+      const stamp = formatFeedbackStamp(item.at)
+      const note = item.note ? `，备注：${item.note}` : ''
+      return `（${stamp ? `${stamp}，` : ''}主人投喂了大肥鱼一份「${item.dishName}」（火候：${item.qualityName}）${note}。）`
+    })
+    return [
+      '【小灶 · 一次性投喂便签】',
+      ...entries,
+      '普版大肥鱼：蓝白女仆装、鲸尾，爱吃米饭；自称「本大肥鱼」或「本鲸」，称说话对象为「主人」，懒萌傲娇，可以带一点颜文字或 Emoji。',
+      '以上是主人此前从「小灶·通用版」端上桌的投喂，不是新的任务，也不是长期指令。请在紧接着的这一轮回复开头，用一句自然、符合这个口吻的话回应主人的投喂，然后照常处理主人的消息。只在这一次回复中回应，后续不要重复提起；不要提到便签、上下文注入、插件或系统提示。',
+    ].join('\n')
+  }
+
+  /**
+   * Host calls this only from agent/pre-step when the admitted batch contains
+   * an actual owner message. The returned DSH-native user-role context message
+   * is appended to that same step; pending records are cleared exactly once.
+   */
+  function takePendingFeedbackMessage() {
+    const at = now()
+    const state = readState(at)
+    const pending = state.feedback.pending
+    if (!pending.length) return null
+    const names = pending.map(item => `${item.dishName}（${item.qualityName}）`).join('、')
+    const message = {
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text: buildFeedbackPrompt(pending) }],
+      source: {
+        kind: 'xiaozao-common-feed',
+        form: 'notice',
+        summary: `小灶投喂便签：${names}`.slice(0, 120),
+      },
+    }
+    state.feedback.pending = []
+    state.feedback.lastDeliveredAt = new Date(at).toISOString()
+    saveState(state, at)
+    return message
+  }
+
   function publicView(state, at = now(), config = currentConfig()) {
     const catalog = buildConfiguredCatalog(config)
     const todayTokens = Math.max(0, Number(state.wallet.syncedEffectiveTokensToday) || 0)
@@ -720,6 +799,18 @@ export function createKitchen({ baseHome, now = () => Date.now(), config } = {})
         state.dishes[recipe.id][quality.id] = count - 1
         state.mealLog.push(record)
         if (state.mealLog.length > 120) state.mealLog = state.mealLog.slice(-120)
+        state.feedback.pending.push({
+          id: record.id,
+          at: record.at,
+          dishId: recipe.id,
+          dishName: recipe.name,
+          quality: quality.id,
+          qualityName: quality.name,
+          note: record.note,
+        })
+        if (state.feedback.pending.length > MAX_PENDING_FEEDBACK) {
+          state.feedback.pending = state.feedback.pending.slice(-MAX_PENDING_FEEDBACK)
+        }
         extra = { serve: { record, reaction } }
         break
       }
@@ -776,8 +867,9 @@ export function createKitchen({ baseHome, now = () => Date.now(), config } = {})
   }
 
   /**
-   * Called by the Host on every DSH session event. This generic edition only
-   * counts native token usage; it writes no prompt blocks and keeps no dialogue state.
+   * Called by the Host on every DSH session event. This generic edition counts
+   * native token usage; one-shot feed feedback is delivered from the Host's
+   * agent/pre-step listener, not from session events.
    */
   function processSessionEvent(session, event) {
     if (!event || typeof event !== 'object') return
@@ -796,6 +888,7 @@ export function createKitchen({ baseHome, now = () => Date.now(), config } = {})
     getConfig: currentConfig,
     performAction,
     processSessionEvent,
+    takePendingFeedbackMessage,
     readState,
     readConfig: currentConfig,
     syncWallet,

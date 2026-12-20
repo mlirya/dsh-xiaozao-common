@@ -131,6 +131,30 @@ export function apply(ctx, config = {}) {
     if (typeof off === 'function') ctx.effect(() => off, 'xiaozao-common: session event listener')
   }
 
+  // A served meal becomes one native, durable user-role context message in the
+  // first later step that carries a real owner message. No AGENTS.md involved.
+  if (typeof ctx.on === 'function') {
+    const offStep = ctx.on('agent/pre-step', async (payload, next) => {
+      const decision = await next()
+      if (disposed || !decision || decision.kind !== 'enter') return decision
+      try {
+        const messages = Array.isArray(decision.messages) ? decision.messages : []
+        const ownerIndex = messages.findIndex(message => message?.role === 'user' && message?.source?.kind === 'user')
+        if (ownerIndex < 0) return decision
+        const feedback = kitchen.takePendingFeedbackMessage()
+        if (!feedback) return decision
+        return {
+          ...decision,
+          messages: [...messages.slice(0, ownerIndex), feedback, ...messages.slice(ownerIndex)],
+        }
+      } catch (error) {
+        console.error('[xiaozao-common] feeding feedback injection failed:', error?.message || error)
+        return decision
+      }
+    })
+    if (typeof offStep === 'function') ctx.effect(() => offStep, 'xiaozao-common: one-shot feeding feedback')
+  }
+
   async function handleRoute(req, res) {
     const url = new URL(req.url || '/', 'http://xiaozao-common.invalid')
     const pathname = url.pathname

@@ -49,6 +49,7 @@ assert.equal(boot.appearance.showHeadwear, true)
 assert.equal(Object.keys(boot.catalog.quips || {}).length, 5)
 assert.equal(kitchen.paths.stateFile, path.join(tmp, 'xiaozao-common', 'state.json'))
 assert.equal(kitchen.paths.agentsFile, undefined)
+assert.deepEqual(kitchen.readState(clock).feedback, { pending: [], lastDeliveredAt: null })
 console.log('ok: fresh state exposes only generic wallet, ingredients, recipes and meal log')
 
 // 2. Native usage is counted without cached tokens; duplicate samples are ignored.
@@ -102,14 +103,33 @@ assert.ok(typeof out.serve.reaction === 'string' && out.serve.reaction.length >=
 assert.equal(out.dishes.white_rice.perfect, 0)
 assert.equal(out.mealLog.length, 1)
 assert.equal(out.mealLog[0].id, out.serve.record.id)
+assert.equal(kitchen.readState(clock).feedback.pending.length, 1, 'serving queues one pending feedback record')
 const duplicateServe = kitchen.performAction({ action: 'serve', dishId: 'white_rice', quality: 'perfect', requestId: 'serve-rice-1' })
 assert.equal(duplicateServe.duplicate, true)
 assert.equal(duplicateServe.mealLog.length, 1)
 assert.equal(kitchen.readState(clock).mealLog.length, 1)
+assert.equal(kitchen.readState(clock).feedback.pending.length, 1, 'a duplicate request must not queue the meal twice')
+const queuedFeedback = kitchen.readState(clock).feedback
+assert.equal(queuedFeedback.pending[0].id, out.serve.record.id)
+assert.equal(queuedFeedback.pending[0].dishName, '白米饭')
+assert.equal(queuedFeedback.pending[0].qualityName, '完美')
+assert.equal(queuedFeedback.pending[0].note, '写完这一章 犒劳自己')
+const feedbackMessage = kitchen.takePendingFeedbackMessage()
+assert.equal(feedbackMessage.role, 'user')
+assert.equal(feedbackMessage.source.kind, 'xiaozao-common-feed')
+assert.equal(feedbackMessage.source.form, 'notice')
+assert.ok(feedbackMessage.source.summary.includes('白米饭'))
+assert.ok(feedbackMessage.content[0].text.includes('一次性投喂便签'))
+assert.ok(feedbackMessage.content[0].text.includes('白米饭'))
+assert.ok(feedbackMessage.content[0].text.includes('火候：完美'))
+assert.ok(feedbackMessage.content[0].text.includes('备注：写完这一章 犒劳自己'))
+assert.equal(kitchen.takePendingFeedbackMessage(), null, 'feedback context is consumed once')
+assert.equal(kitchen.readState(clock).feedback.pending.length, 0)
+assert.equal(typeof kitchen.readState(clock).feedback.lastDeliveredAt, 'string')
 assert.equal(kitchen.readState(clock).version, 2)
 assert.equal(fs.readFileSync(path.join(tmp, 'AGENTS.md'), 'utf8'), sentinel, 'AGENTS.md must never be modified')
 assert.equal(fs.existsSync(path.join(tmp, 'AGENTS.md.xiaozao-tmp')), false)
-console.log('ok: buy → cook → serve consumes stock, records one meal and leaves AGENTS.md untouched')
+console.log('ok: buy → cook → serve consumes stock, records one meal, queues one-shot native feedback and leaves AGENTS.md untouched')
 
 // 4. Bad input and insufficient stock never change the state.
 const stateBefore = fs.readFileSync(kitchen.paths.stateFile, 'utf8')
@@ -189,7 +209,7 @@ try {
     fiber: { entry: {} },
   }
   apply(ctx, {})
-  assert.deepEqual([...listeners.keys()], ['session/event'])
+  assert.deepEqual([...listeners.keys()].sort(), ['agent/pre-step', 'session/event'])
   assert.equal(routes.length, 1)
   assert.equal(routes[0].path, '/xiaozao-common')
   assert.equal(routes[0].kind, 'prefix')
@@ -203,12 +223,40 @@ try {
   assert.equal(appliedSample.detailed, true)
   assert.equal(appliedSample.inputTokens, 500)
   assert.equal(appliedSample.outputTokens, 500)
+
+  // A pending cooking feedback is attached to the next real owner message as a native user-role context message.
+  appliedKitchen.performAction({ action: 'buy', itemId: 'rice', requestId: 'apply-feedback-buy' })
+  appliedKitchen.performAction({ action: 'cook', recipeId: 'white_rice', position: 52, requestId: 'apply-feedback-cook' })
+  appliedKitchen.performAction({ action: 'serve', dishId: 'white_rice', quality: 'perfect', requestId: 'apply-feedback-serve' })
+  assert.equal(appliedKitchen.readState(clock).feedback.pending.length, 1)
+  assert.equal(fs.existsSync(path.join(applyHome, 'AGENTS.md')), false, 'no AGENTS.md exists in this fresh home')
+  const preStep = listeners.get('agent/pre-step')
+  const ownerMessage = { id: 'owner-message-1', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '今天也辛苦啦' }] }
+  const nonOwnerDecision = { kind: 'enter', messages: [{ role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'runtime' }] }] }
+  const keptDecision = await preStep({}, async () => nonOwnerDecision)
+  assert.equal(keptDecision, nonOwnerDecision, 'steps without a real owner message must not consume feedback')
+  assert.equal(appliedKitchen.readState(clock).feedback.pending.length, 1)
+  const ownerDecision = { kind: 'enter', messages: [ownerMessage], startsRequestSeries: true }
+  const injectedDecision = await preStep({ agent: { id: 'apply-session' } }, async () => ownerDecision)
+  assert.equal(injectedDecision.startsRequestSeries, true, 'rewriting must preserve startsRequestSeries')
+  assert.equal(injectedDecision.messages.length, 2)
+  assert.equal(injectedDecision.messages[1], ownerMessage)
+  assert.equal(injectedDecision.messages[0].role, 'user')
+  assert.equal(injectedDecision.messages[0].source.kind, 'xiaozao-common-feed')
+  assert.equal(injectedDecision.messages[0].source.form, 'notice')
+  assert.ok(injectedDecision.messages[0].content[0].text.includes('白米饭'))
+  assert.equal(appliedKitchen.readState(clock).feedback.pending.length, 0, 'the native listener clears the pending queue after injection')
+  assert.equal(typeof appliedKitchen.readState(clock).feedback.lastDeliveredAt, 'string')
+  const emptySecondDecision = { kind: 'enter', messages: [ownerMessage] }
+  const afterFeedback = await preStep({}, async () => emptySecondDecision)
+  assert.equal(afterFeedback, emptySecondDecision, 'a later real message receives no second copy')
+  assert.equal(fs.existsSync(path.join(applyHome, 'AGENTS.md')), false, 'feedback injection still never creates AGENTS.md')
   for (const off of disposers) off()
 } finally {
   if (oldHome == null) delete process.env.DSH_HOME
   else process.env.DSH_HOME = oldHome
 }
-console.log('ok: apply() has a distinct route and only records usage, with no prompt-cleanup hooks')
+console.log('ok: apply() records usage and injects one-shot feed feedback from agent/pre-step without AGENTS.md or llm/stream')
 
 // 8. Quota observatory: migrate a numeric v1 ledger, track detailed v2 samples,
 //    correct revised samples without double-counting, and keep lifetime totals after pruning.
@@ -231,6 +279,7 @@ fs.writeFileSync(path.join(quotaStateDir, 'state.json'), JSON.stringify({
 const quotaKitchen = createKitchen({ baseHome: quotaHome, now: () => quotaClock })
 let qb = quotaKitchen.getBootstrap()
 assert.equal(quotaKitchen.readState().version, 2)
+assert.deepEqual(quotaKitchen.readState().feedback, { pending: [], lastDeliveredAt: null }, 'legacy states gain an empty feedback queue')
 assert.equal(qb.quota.today.apiRequests, 1)
 assert.equal(qb.quota.today.effectiveTokens, 300)
 assert.equal(qb.quota.today.detailedRequests, 0)

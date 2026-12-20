@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.4.1 — 2026-12-20
+
+- 修复「端上桌」后下一条真实对话没有投喂回应的问题。
+- 补齐一次性投喂反馈：`serve` 在 `state.feedback.pending` 保存菜品、火候、备注与时间（上限 24 条，重复 `requestId` 不重复排队）；Host 在 `agent/pre-step` 中遇到下一条真实用户消息（`source.kind === 'user'`）时，把便签作为 DSH 原生 user-role 上下文（`source.kind: 'xiaozao-common-feed'`、`form: 'notice'`）并入同一轮请求，随后清空 pending 并记录 `lastDeliveredAt`。
+- 纯工具续步、运行时上下文、定时/注入消息不会消费便签；多个投喂会合并为同一轮上下文；后续轮次不会重复回应。
+- 仍不读写 `AGENTS.md`，不挂载 `llm/stream`，不在服务端调用外部模型；没有 `AGENTS.md` 的环境也能使用投喂反馈。
+
 ## v0.4.0 — 2026-12-20（首个公开版本）
 
 - 接入 `C01–C10` 共 10 套通用换装：10 套服饰本体层、8 套可单独收起/佩戴的专属头饰、发冠修补层与 10 枚商店图标。
